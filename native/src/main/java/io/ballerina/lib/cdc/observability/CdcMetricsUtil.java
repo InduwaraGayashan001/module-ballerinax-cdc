@@ -45,8 +45,6 @@ final class CdcMetricsUtil {
             .build();
     // A gauge built with no statistic config is emitted as one series; the default config emits twelve
     private static final StatisticConfig[] NO_STATISTICS = new StatisticConfig[0];
-    private static final String[] BACKFILL_STATES = {CdcObservabilityConstants.BACKFILL_RUNNING,
-            CdcObservabilityConstants.BACKFILL_COMPLETED, CdcObservabilityConstants.BACKFILL_ABORTED};
 
     private static volatile String instanceUrl;
     private static volatile boolean instanceUrlResolved;
@@ -119,36 +117,17 @@ final class CdcMetricsUtil {
         }
     }
 
-    static void reportInProgress(CdcEventObserverContext observerContext, String inprogressKind, long value,
-                                 boolean limit) {
+    static void reportInProgress(CdcEventObserverContext observerContext, String inprogressKind, long value) {
         if (!ObserveUtils.isMetricsEnabled()) {
             return;
         }
         try {
             observerContext.addTag(CdcObservabilityConstants.TAG_INPROGRESS_KIND, inprogressKind);
-            String[] metric = limit ? CdcObservabilityConstants.METRIC_INPROGRESS_LIMIT
-                    : CdcObservabilityConstants.METRIC_INPROGRESS;
-            DefaultMetricRegistry.getInstance().gauge(new MetricId(metric[0], metric[1],
-                    observerContext.getAllTags()), NO_STATISTICS).setValue(value);
+            DefaultMetricRegistry.getInstance().gauge(new MetricId(CdcObservabilityConstants.METRIC_INPROGRESS[0],
+                    CdcObservabilityConstants.METRIC_INPROGRESS[1], observerContext.getAllTags()), NO_STATISTICS)
+                    .setValue(value);
         } catch (Throwable t) {
             log.log(Level.FINE, "Failed to report the in-progress metric", t);
-        }
-    }
-
-    static void reportBacklogSeconds(CdcEventObserverContext observerContext, String backfill, double seconds) {
-        if (!ObserveUtils.isMetricsEnabled()) {
-            return;
-        }
-        try {
-            observerContext.addTag(CdcObservabilityConstants.TAG_INPROGRESS_KIND,
-                    CdcObservabilityConstants.INPROGRESS_BACKLOG);
-            observerContext.addTag(CdcObservabilityConstants.TAG_EVENT_BACKFILL, backfill);
-            DefaultMetricRegistry.getInstance().gauge(new MetricId(
-                    CdcObservabilityConstants.METRIC_INPROGRESS_SECONDS[0],
-                    CdcObservabilityConstants.METRIC_INPROGRESS_SECONDS[1],
-                    observerContext.getAllTags()), NO_STATISTICS).setValue(seconds);
-        } catch (Throwable t) {
-            log.log(Level.FINE, "Failed to report the in-progress seconds metric", t);
         }
     }
 
@@ -169,48 +148,6 @@ final class CdcMetricsUtil {
             }
         } catch (Throwable t) {
             log.log(Level.FINE, "Failed to report the links active metric", t);
-        }
-    }
-
-    static void reportLinkTransition(CdcEventObserverContext observerContext, String transition, String errorType) {
-        if (!ObserveUtils.isMetricsEnabled()) {
-            return;
-        }
-        try {
-            observerContext.addTag(CdcObservabilityConstants.TAG_LINK_KIND, CdcObservabilityConstants.LINK_CONNECTION);
-            observerContext.addTag(CdcObservabilityConstants.TAG_LINK_TRANSITION, transition);
-            observerContext.addTag(CdcObservabilityConstants.TAG_DESTINATION_TEMPLATE, NONE);
-            observerContext.addTag(CdcObservabilityConstants.TAG_ERROR_TYPE, errorType != null ? errorType : NONE);
-            DefaultMetricRegistry.getInstance().counter(new MetricId(
-                    CdcObservabilityConstants.METRIC_LINK_TRANSITIONS[0],
-                    CdcObservabilityConstants.METRIC_LINK_TRANSITIONS[1],
-                    observerContext.getAllTags())).increment();
-        } catch (Throwable t) {
-            log.log(Level.FINE, "Failed to report the link transitions metric", t);
-        }
-    }
-
-    // Enum-as-gauge: the current state reads 1, the others 0
-    static void reportBackfillState(String module, String protocol, String serverAddress, String serverPort,
-                                    String consumerGroup, String table, String state) {
-        if (!ObserveUtils.isMetricsEnabled()) {
-            return;
-        }
-        try {
-            for (String candidate : BACKFILL_STATES) {
-                CdcEventObserverContext observerContext = new CdcEventObserverContext(module, protocol,
-                        serverAddress, serverPort);
-                // Listeners on the same server can snapshot the same table
-                observerContext.addTag(CdcObservabilityConstants.TAG_CONSUMER_GROUP, consumerGroup);
-                observerContext.addTag(CdcObservabilityConstants.TAG_DESTINATION_TEMPLATE, table);
-                observerContext.addTag(CdcObservabilityConstants.TAG_BACKFILL_STATE, candidate);
-                DefaultMetricRegistry.getInstance().gauge(new MetricId(
-                        CdcObservabilityConstants.METRIC_BACKFILL_STATE[0],
-                        CdcObservabilityConstants.METRIC_BACKFILL_STATE[1],
-                        observerContext.getAllTags()), NO_STATISTICS).setValue(candidate.equals(state) ? 1 : 0);
-            }
-        } catch (Throwable t) {
-            log.log(Level.FINE, "Failed to report the backfill state metric", t);
         }
     }
 }

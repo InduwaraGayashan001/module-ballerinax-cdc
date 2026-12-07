@@ -48,14 +48,6 @@ public class CdcObservabilityTest {
         return new Gson().fromJson(value, JsonObject.class);
     }
 
-    private static CdcEventDetails snapshotRow(String table, String marker) {
-        return new CdcEventDetails(CdcObservabilityConstants.EVENT_TYPE_READ, "r", table, marker, null, -1, null, 0);
-    }
-
-    private static CdcEventDetails streamingRow(String table) {
-        return new CdcEventDetails(CdcObservabilityConstants.EVENT_TYPE_CREATE, "c", table, null, null, -1, null, 0);
-    }
-
     private static Properties mysqlProperties() {
         Properties properties = new Properties();
         properties.setProperty("connector.class", "io.debezium.connector.mysql.MySqlConnector");
@@ -124,7 +116,7 @@ public class CdcObservabilityTest {
         Assert.assertEquals(observer.getServerPort(), "3306");
         Assert.assertEquals(observer.getConsumerGroup(), "orders-engine");
         CdcEventDetails details = CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE);
-        String tags = CdcTracingUtil.spanTags(observer, details).toString();
+        String tags = CdcTracingUtil.spanTags(observer, details, "onCreate").toString();
         Assert.assertFalse(tags.contains("root"));
         Assert.assertFalse(tags.contains("s3cret"));
     }
@@ -133,13 +125,11 @@ public class CdcObservabilityTest {
     public void testMySqlStreamingEvent() {
         CdcEventDetails details = CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE);
         Assert.assertEquals(details.eventType(), "create");
-        Assert.assertEquals(details.operation(), "c");
         Assert.assertEquals(details.destination(), "inventory.customers");
         Assert.assertNull(details.snapshot());
         Assert.assertEquals(details.backfill(), "false");
         Assert.assertEquals(details.position(), "mysql-bin.000003:154");
         Assert.assertEquals(details.createdMillis(), 1764000000000L);
-        Assert.assertEquals(details.transactionId(), "3E11FA47-71CA-11E1-9E33-C80AA9429562:23");
         Assert.assertEquals(details.size(), MYSQL_CREATE.length());
     }
 
@@ -151,7 +141,6 @@ public class CdcObservabilityTest {
         Assert.assertEquals(details.snapshot(), "first");
         Assert.assertEquals(details.backfill(), "true");
         Assert.assertEquals(details.position(), "24023128");
-        Assert.assertEquals(details.transactionId(), "768");
     }
 
     @Test
@@ -169,17 +158,9 @@ public class CdcObservabilityTest {
         String value = "{\"status\":\"BEGIN\",\"id\":\"571:53195829\",\"event_count\":null,\"ts_ms\":1764000000000}";
         CdcEventDetails details = CdcEventDetails.of(json(value), value);
         Assert.assertEquals(details.eventType(), "transaction");
-        Assert.assertEquals(details.transactionId(), "571:53195829");
         Assert.assertEquals(details.destination(), "none");
         Assert.assertEquals(details.backfill(), "false");
         Assert.assertEquals(details.createdMillis(), -1);
-    }
-
-    @Test
-    public void testTransactionBlockWins() {
-        String value = "{\"op\":\"u\",\"source\":{\"db\":\"d\",\"table\":\"t\",\"gtid\":\"g:1\"},"
-                + "\"transaction\":{\"id\":\"tx-9\",\"total_order\":1,\"data_collection_order\":1}}";
-        Assert.assertEquals(CdcEventDetails.of(json(value), value).transactionId(), "tx-9");
     }
 
     @Test
@@ -222,102 +203,6 @@ public class CdcObservabilityTest {
     }
 
     @Test
-    public void testLag() {
-        Assert.assertEquals(CdcEventObserver.lagSeconds(1_000L, 3_500L), 2.5);
-        // A source clock ahead of ours is no lag
-        Assert.assertEquals(CdcEventObserver.lagSeconds(5_000L, 3_500L), 0.0);
-    }
-
-    @Test
-    public void testSnapshotRunsAndCompletesPerTable() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        Assert.assertEquals(tracker.onEvent(snapshotRow("db.a", "first")), Map.of("db.a", "running"));
-        Assert.assertTrue(tracker.onEvent(snapshotRow("db.a", "true")).isEmpty());
-        Assert.assertEquals(tracker.onEvent(snapshotRow("db.a", "last_in_data_collection")),
-                Map.of("db.a", "completed"));
-        Assert.assertEquals(tracker.onEvent(snapshotRow("db.b", "first_in_data_collection")),
-                Map.of("db.b", "running"));
-        Assert.assertEquals(tracker.onEvent(snapshotRow("db.b", "last")), Map.of("db.b", "completed"));
-        Assert.assertEquals(tracker.stateOf("db.a"), "completed");
-        Assert.assertEquals(tracker.stateOf("db.b"), "completed");
-    }
-
-    @Test
-    public void testSnapshotLastCompletesEveryTable() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        tracker.onEvent(snapshotRow("db.a", "first"));
-        tracker.onEvent(snapshotRow("db.b", "true"));
-        Assert.assertEquals(tracker.onEvent(snapshotRow("db.b", "last")),
-                Map.of("db.a", "completed", "db.b", "completed"));
-    }
-
-    @Test
-    public void testStreamingEventCompletesSnapshot() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        tracker.onEvent(snapshotRow("db.a", "true"));
-        Assert.assertEquals(tracker.onEvent(streamingRow("db.c")), Map.of("db.a", "completed"));
-        Assert.assertNull(tracker.stateOf("db.c"));
-    }
-
-    @Test
-    public void testStoppedSnapshotIsAborted() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        tracker.onEvent(snapshotRow("db.a", "first"));
-        tracker.onEvent(snapshotRow("db.a", "last_in_data_collection"));
-        tracker.onEvent(snapshotRow("db.b", "true"));
-        Assert.assertEquals(tracker.abort(), Map.of("db.b", "aborted"));
-        Assert.assertEquals(tracker.stateOf("db.a"), "completed");
-        Assert.assertTrue(tracker.abort().isEmpty());
-    }
-
-    @Test
-    public void testIncrementalSnapshotIsNotFollowed() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        CdcEventDetails row = snapshotRow("db.a", "incremental");
-        Assert.assertEquals(row.backfill(), "true");
-        Assert.assertTrue(tracker.onEvent(row).isEmpty());
-        Assert.assertNull(tracker.stateOf("db.a"));
-    }
-
-    @Test
-    public void testNoSnapshotNoState() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        Assert.assertTrue(tracker.onEvent(streamingRow("db.a")).isEmpty());
-        Assert.assertTrue(tracker.abort().isEmpty());
-    }
-
-    @Test
-    public void testTableSnapshottedAfterOthersCompletedStillCompletes() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        tracker.onEvent(snapshotRow("db.a", "first"));
-        tracker.onEvent(snapshotRow("db.a", "last_in_data_collection"));
-        Assert.assertTrue(tracker.onEvent(streamingRow("db.a")).isEmpty());
-        tracker.onEvent(snapshotRow("db.b", "first"));
-        Assert.assertEquals(tracker.onEvent(streamingRow("db.a")), Map.of("db.b", "completed"));
-        Assert.assertTrue(tracker.onEvent(streamingRow("db.a")).isEmpty());
-    }
-
-    @Test
-    public void testTablesBeyondTheBoundHaveNoState() {
-        CdcBackfillTracker tracker = new CdcBackfillTracker();
-        for (int i = 0; i < CdcBackfillTracker.MAX_TABLES; i++) {
-            tracker.onEvent(snapshotRow("db.t" + i, "true"));
-        }
-        Assert.assertFalse(tracker.isOverflowed());
-        Assert.assertTrue(tracker.onEvent(snapshotRow("db.extra", "true")).isEmpty());
-        Assert.assertNull(tracker.stateOf("db.extra"));
-        Assert.assertTrue(tracker.isOverflowed());
-    }
-
-    @Test
-    public void testSnapshotEndMarkers() {
-        Assert.assertTrue(CdcEventObserver.endsSnapshot(null));
-        Assert.assertTrue(CdcEventObserver.endsSnapshot("last"));
-        Assert.assertFalse(CdcEventObserver.endsSnapshot("true"));
-        Assert.assertFalse(CdcEventObserver.endsSnapshot("last_in_data_collection"));
-    }
-
-    @Test
     public void testOnlyTheFirstStopResets() {
         CdcEventObserver observer = new CdcEventObserver(true, mysqlProperties());
         observer.batchStarted(3);
@@ -325,7 +210,7 @@ public class CdcObservabilityTest {
         Assert.assertEquals(observer.inflight(), 0);
         // A late completion of the stopped engine
         observer.batchStarted(2);
-        observer.failed(new IllegalStateException());
+        observer.closed();
         Assert.assertEquals(observer.inflight(), 2);
         Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
     }
@@ -348,36 +233,26 @@ public class CdcObservabilityTest {
     @Test
     public void testLinkOpensFailsReconnectsAndCloses() {
         CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
-        Assert.assertEquals(observer.linkTransition(true), "opened");
-        Assert.assertNull(observer.linkTransition(true));
-        Assert.assertEquals(observer.linkTransition(false), "failed");
-        Assert.assertNull(observer.linkTransition(false));
-        Assert.assertEquals(observer.linkTransition(true), "reconnected");
-        Assert.assertEquals(observer.linkClosed(false), "closed");
-        Assert.assertNull(observer.linkClosed(false));
-        Assert.assertNull(observer.linkTransition(true));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.NEW);
+        Assert.assertTrue(observer.linkTransition(true));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.UP);
+        Assert.assertFalse(observer.linkTransition(true));
+        Assert.assertTrue(observer.linkTransition(false));
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.DOWN);
+        Assert.assertFalse(observer.linkTransition(false));
+        Assert.assertTrue(observer.linkTransition(true));
+        observer.linkClosed();
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+        Assert.assertFalse(observer.linkTransition(true));
         Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
     }
 
     @Test
-    public void testEngineFailureFailsTheLink() {
+    public void testLinkClosedBeforeConnecting() {
         CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
-        observer.linkTransition(true);
-        Assert.assertEquals(observer.linkClosed(true), "failed");
-    }
-
-    @Test
-    public void testFailureBeforeConnecting() {
-        Assert.assertEquals(new CdcEventObserver(false, mysqlProperties()).linkClosed(true), "failed");
-        Assert.assertNull(new CdcEventObserver(false, mysqlProperties()).linkClosed(false));
-    }
-
-    @Test
-    public void testFailureAfterLinkWentDownIsCountedOnce() {
-        CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
-        observer.linkTransition(true);
-        observer.linkTransition(false);
-        Assert.assertNull(observer.linkClosed(true));
+        observer.linkClosed();
+        Assert.assertEquals(observer.linkState(), CdcEventObserver.LinkState.CLOSED);
+        Assert.assertFalse(observer.linkTransition(true));
     }
 
     @Test
@@ -402,7 +277,7 @@ public class CdcObservabilityTest {
 
     @Test
     public void testQueueSample() {
-        Assert.assertEquals(new CdcEngineMetricsReader.Sample(true, 8192, 8000, false).queued(), 192);
+        Assert.assertEquals(new CdcEngineMetricsReader.Sample(true, 8192, 8000).queued(), 192);
         Assert.assertEquals(CdcEngineMetricsReader.Sample.EMPTY.queued(), -1);
     }
 
@@ -418,14 +293,14 @@ public class CdcObservabilityTest {
         CdcEngineMetricsReader.Sample sample = new CdcEngineMetricsReader("no-such-prefix").read();
         Assert.assertNull(sample.connected());
         Assert.assertEquals(sample.queued(), -1);
-        Assert.assertNull(new CdcEngineMetricsReader(null).read().snapshotAborted());
+        Assert.assertEquals(new CdcEngineMetricsReader(null).read().queued(), -1);
     }
 
     @Test
     public void testSpanTags() {
         CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
         Map<String, String> tags = CdcTracingUtil.spanTags(observer,
-                CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE));
+                CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE), "onCreate");
         Assert.assertEquals(tags.get("server.address"), "db.example.com");
         Assert.assertEquals(tags.get("server.port"), "3306");
         Assert.assertEquals(tags.get("consumer.group"), "orders-engine");
@@ -435,14 +310,16 @@ public class CdcObservabilityTest {
         Assert.assertEquals(tags.get("event.backfill"), "false");
         Assert.assertEquals(tags.get("event.position"), "mysql-bin.000003:154");
         Assert.assertEquals(tags.get("event.created"), "1764000000000");
-        Assert.assertEquals(tags.get("transaction.id"), "3E11FA47-71CA-11E1-9E33-C80AA9429562:23");
-        Assert.assertEquals(tags.get("vendor.event_type"), "c");
+        Assert.assertEquals(tags.get("handler.name"), "onCreate");
+        Assert.assertFalse(tags.containsKey("transaction.id"));
+        Assert.assertFalse(tags.containsKey("vendor.event_type"));
         Assert.assertEquals(tags.get("event.size"), String.valueOf(MYSQL_CREATE.length()));
     }
 
     @Test
     public void testSpanTagsWithoutEvent() {
-        Map<String, String> tags = CdcTracingUtil.spanTags(new CdcEventObserver(false, new Properties()), null);
+        Map<String, String> tags = CdcTracingUtil.spanTags(new CdcEventObserver(false, new Properties()), null,
+                "onError");
         Assert.assertEquals(tags.get("server.address"), "none");
         Assert.assertFalse(tags.containsKey("consumer.group"));
         Assert.assertFalse(tags.containsKey("event.type"));
@@ -452,14 +329,14 @@ public class CdcObservabilityTest {
     public void testRuntimeContextTags() {
         CdcEventObserver observer = new CdcEventObserver(false, mysqlProperties());
         ObserverContext context = new ObserverContext();
-        observer.tagRuntimeContext(context, CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE), "onCreate");
+        observer.tagRuntimeContext(context, CdcEventDetails.of(json(MYSQL_CREATE), MYSQL_CREATE));
         Map<String, ?> tags = context.getAllTags().stream()
                 .collect(java.util.stream.Collectors.toMap(tag -> tag.getKey(), tag -> tag.getValue()));
         Assert.assertEquals(tags.get("module"), "mysql.cdc");
         Assert.assertEquals(tags.get("protocol"), "binlog");
         Assert.assertEquals(tags.get("type"), "listener");
         Assert.assertEquals(tags.get("destination.template"), "inventory.customers");
-        Assert.assertEquals(tags.get("handler.name"), "onCreate");
+        Assert.assertFalse(tags.containsKey("handler.name"));
     }
 
     @Test

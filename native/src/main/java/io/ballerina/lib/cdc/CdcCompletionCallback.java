@@ -59,11 +59,10 @@ public class CdcCompletionCallback implements DebeziumEngine.CompletionCallback 
     @Override
     public void handle(boolean success, String message, Throwable error) {
         invoked.set(true);
+        observer.closed();
         if (success) {
-            observer.closed();
             return;
         }
-        observer.failed(error);
 
         String errorMsg = "Debezium engine terminated unexpectedly: " + message;
         if (Objects.nonNull(error)) {

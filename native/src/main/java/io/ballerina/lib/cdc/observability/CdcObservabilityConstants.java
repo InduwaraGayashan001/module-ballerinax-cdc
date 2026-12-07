@@ -30,16 +30,8 @@ public final class CdcObservabilityConstants {
             "event_databinding_duration_seconds", "Time taken to bind received payloads to the handler's type"};
     static final String[] METRIC_INPROGRESS = {
             "event_inprogress", "Events taken from the source but not yet finished"};
-    static final String[] METRIC_INPROGRESS_SECONDS = {
-            "event_inprogress_seconds", "Age of the newest change event received, behind the source commit time"};
-    static final String[] METRIC_INPROGRESS_LIMIT = {
-            "event_inprogress_limit", "Configured ceiling of the events taken from the source but not yet finished"};
     static final String[] METRIC_LINKS_ACTIVE = {
             "event_links_active", "Links to the source database that are currently up"};
-    static final String[] METRIC_LINK_TRANSITIONS = {
-            "event_link_transitions_total", "Changes to the links to the source database"};
-    static final String[] METRIC_BACKFILL_STATE = {
-            "event_backfill_state", "State of the initial snapshot of each table: 1 for the current state, else 0"};
 
     static final String TAG_ERROR_TYPE = "error.type";
     static final String TAG_SERVER_ADDRESS = "server.address";
@@ -63,15 +55,11 @@ public final class CdcObservabilityConstants {
     static final String TAG_EVENT_BACKFILL = "event.backfill";
     static final String TAG_INPROGRESS_KIND = "inprogress.kind";
     static final String TAG_LINK_KIND = "link.kind";
-    static final String TAG_LINK_TRANSITION = "link.transition";
-    static final String TAG_BACKFILL_STATE = "backfill.state";
 
     // Span-only tags: their values are unbounded
     static final String TAG_EVENT_SIZE = "event.size";
     static final String TAG_EVENT_POSITION = "event.position";
     static final String TAG_EVENT_CREATED = "event.created";
-    static final String TAG_TRANSACTION_ID = "transaction.id";
-    static final String TAG_VENDOR_EVENT_TYPE = "vendor.event_type";
 
     public static final String NONE = "none";
     static final String OTHER_ERROR = "_OTHER";
@@ -111,19 +99,10 @@ public final class CdcObservabilityConstants {
 
     static final String REASON_NO_HANDLER_MATCHED = "no_handler_matched";
 
-    static final String INPROGRESS_BACKLOG = "backlog";
     static final String INPROGRESS_BUFFERED = "buffered";
     static final String INPROGRESS_INFLIGHT = "inflight";
 
     static final String LINK_CONNECTION = "connection";
-    static final String TRANSITION_OPENED = "opened";
-    static final String TRANSITION_CLOSED = "closed";
-    static final String TRANSITION_FAILED = "failed";
-    static final String TRANSITION_RECONNECTED = "reconnected";
-
-    static final String BACKFILL_RUNNING = "running";
-    static final String BACKFILL_COMPLETED = "completed";
-    static final String BACKFILL_ABORTED = "aborted";
 
     // Debezium engine properties read for the tags; credentials are never read
     static final String PROPERTY_CONNECTOR_CLASS = "connector.class";
@@ -131,11 +110,8 @@ public final class CdcObservabilityConstants {
     static final String PROPERTY_PORT = "database.port";
     static final String PROPERTY_ENGINE_NAME = "name";
     static final String PROPERTY_TOPIC_PREFIX = "topic.prefix";
-    static final String PROPERTY_MAX_BATCH_SIZE = "max.batch.size";
     static final String PROPERTY_ORACLE_ADAPTER = "database.connection.adapter";
 
-    // Debezium's default max.batch.size
-    static final long DEFAULT_MAX_BATCH_SIZE = 2048;
     static final long SAMPLING_INTERVAL_SECONDS = 10;
 
     private CdcObservabilityConstants() {

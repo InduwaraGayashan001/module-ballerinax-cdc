@@ -65,9 +65,9 @@ public final class CdcTracingUtil {
         }
         try {
             ObserverContext context = ObserveUtils.isTracingEnabled()
-                    ? new CdcDeliveryObserverContext(observer, details)
+                    ? new CdcDeliveryObserverContext(observer, details, handlerName)
                     : new ObserverContext();
-            observer.tagRuntimeContext(context, details, handlerName);
+            observer.tagRuntimeContext(context, details);
             return context;
         } catch (Throwable t) {
             log.log(Level.FINE, "Failed to create the observer context of a CDC handler", t);
@@ -75,8 +75,9 @@ public final class CdcTracingUtil {
         }
     }
 
-    static Map<String, String> spanTags(CdcEventObserver observer, CdcEventDetails details) {
+    static Map<String, String> spanTags(CdcEventObserver observer, CdcEventDetails details, String handlerName) {
         Map<String, String> tags = new HashMap<>();
+        tags.put(CdcObservabilityConstants.TAG_HANDLER_NAME, handlerName);
         tags.put(CdcObservabilityConstants.TAG_SERVER_ADDRESS, observer.getServerAddress());
         tags.put(CdcObservabilityConstants.TAG_SERVER_PORT, observer.getServerPort());
         if (!NONE.equals(observer.getConsumerGroup())) {
@@ -92,9 +93,7 @@ public final class CdcTracingUtil {
         tags.put(CdcObservabilityConstants.TAG_EVENT_TYPE, details.eventType());
         tags.put(CdcObservabilityConstants.TAG_EVENT_BACKFILL, details.backfill());
         tags.put(CdcObservabilityConstants.TAG_EVENT_SIZE, String.valueOf(details.size()));
-        putIfPresent(tags, CdcObservabilityConstants.TAG_VENDOR_EVENT_TYPE, details.operation());
         putIfPresent(tags, CdcObservabilityConstants.TAG_EVENT_POSITION, details.position());
-        putIfPresent(tags, CdcObservabilityConstants.TAG_TRANSACTION_ID, details.transactionId());
         if (details.createdMillis() > 0) {
             tags.put(CdcObservabilityConstants.TAG_EVENT_CREATED, String.valueOf(details.createdMillis()));
         }

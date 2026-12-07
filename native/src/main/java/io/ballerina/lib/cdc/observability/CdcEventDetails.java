@@ -27,38 +27,31 @@ import static io.ballerina.lib.cdc.observability.CdcObservabilityConstants.NONE;
  * The parts of a Debezium change event payload that the metrics and spans use.
  *
  * @param eventType     {@code event.type}, or {@code none}
- * @param operation     Debezium's operation code, or {@code null}
  * @param destination   the table as {@code db.table} or {@code db.schema.table}, or {@code none}
  * @param snapshot      Debezium's {@code source.snapshot} marker, or {@code null} for a streaming event
  * @param position      the binlog file and position, LSN or SCN, or {@code null}
  * @param createdMillis the source commit time in epoch milliseconds, or -1
- * @param transactionId the source transaction id, or {@code null}
  * @param size          the size of the change event in bytes
  */
-public record CdcEventDetails(String eventType, String operation, String destination, String snapshot,
-                              String position, long createdMillis, String transactionId, long size) {
+public record CdcEventDetails(String eventType, String destination, String snapshot, String position,
+                              long createdMillis, long size) {
 
     static final String SNAPSHOT_FALSE = "false";
     static final String SNAPSHOT_TRUE = "true";
-    static final String SNAPSHOT_LAST_IN_DATA_COLLECTION = "last_in_data_collection";
-    static final String SNAPSHOT_LAST = "last";
-    static final String SNAPSHOT_INCREMENTAL = "incremental";
 
     public static CdcEventDetails of(JsonObject payload, String value) {
         long size = utf8Length(value);
         if (payload == null) {
-            return new CdcEventDetails(NONE, null, NONE, null, null, -1, null, size);
+            return new CdcEventDetails(NONE, NONE, null, null, -1, size);
         }
         JsonObject source = object(payload, "source");
-        String operation = string(payload, "op");
-        String eventType = eventType(payload, operation);
+        String eventType = eventType(payload, string(payload, "op"));
         String snapshot = source == null ? null : string(source, "snapshot");
         if (SNAPSHOT_FALSE.equals(snapshot)) {
             snapshot = null;
         }
         long created = source == null ? -1 : number(source, "ts_ms");
-        return new CdcEventDetails(eventType, operation, destination(source), snapshot, position(source), created,
-                transactionId(payload, source, eventType), size);
+        return new CdcEventDetails(eventType, destination(source), snapshot, position(source), created, size);
     }
 
     public String backfill() {
@@ -121,22 +114,6 @@ public record CdcEventDetails(String eventType, String operation, String destina
         }
         String row = string(source, "row");
         return row == null || "0".equals(row) ? file + ":" + pos : file + ":" + pos + ":" + row;
-    }
-
-    // The transaction block exists only when transaction metadata is on; else txId (PostgreSQL, Oracle) or the GTID
-    static String transactionId(JsonObject payload, JsonObject source, String eventType) {
-        if (CdcObservabilityConstants.EVENT_TYPE_TRANSACTION.equals(eventType)) {
-            return string(payload, "id");
-        }
-        JsonObject transaction = object(payload, "transaction");
-        String id = transaction == null ? null : string(transaction, "id");
-        if (id == null && source != null) {
-            id = string(source, "txId");
-            if (id == null) {
-                id = string(source, "gtid");
-            }
-        }
-        return id == null || id.isEmpty() ? null : id;
     }
 
     static long utf8Length(String value) {

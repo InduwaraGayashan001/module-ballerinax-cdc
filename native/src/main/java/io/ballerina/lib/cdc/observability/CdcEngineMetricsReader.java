@@ -34,14 +34,13 @@ final class CdcEngineMetricsReader {
     private static final Logger log = Logger.getLogger(CdcEngineMetricsReader.class.getName());
 
     private static final String CONTEXT_STREAMING = "streaming";
-    private static final String CONTEXT_SNAPSHOT = "snapshot";
 
     private final String serverName;
 
     // A field that could not be read is null, or -1 for a count
-    record Sample(Boolean connected, long queueCapacity, long queueRemaining, Boolean snapshotAborted) {
+    record Sample(Boolean connected, long queueCapacity, long queueRemaining) {
 
-        static final Sample EMPTY = new Sample(null, -1, -1, null);
+        static final Sample EMPTY = new Sample(null, -1, -1);
 
         long queued() {
             return queueCapacity < 0 || queueRemaining < 0 ? -1 : Math.max(0, queueCapacity - queueRemaining);
@@ -62,13 +61,11 @@ final class CdcEngineMetricsReader {
             Boolean connected = null;
             long capacity = -1;
             long remaining = -1;
-            Boolean aborted = null;
             for (ObjectName name : names) {
                 if (!serverName.equals(unquote(name.getKeyProperty("server")))) {
                     continue;
                 }
-                String context = unquote(name.getKeyProperty("context"));
-                if (CONTEXT_STREAMING.equals(context)) {
+                if (CONTEXT_STREAMING.equals(unquote(name.getKeyProperty("context")))) {
                     Object value = attribute(server, name, "Connected");
                     if (value instanceof Boolean up) {
                         connected = connected == null ? up : connected && up;
@@ -78,14 +75,9 @@ final class CdcEngineMetricsReader {
                         capacity = Math.max(0, capacity) + queue[0];
                         remaining = Math.max(0, remaining) + queue[1];
                     }
-                } else if (CONTEXT_SNAPSHOT.equals(context)) {
-                    Object value = attribute(server, name, "SnapshotAborted");
-                    if (value instanceof Boolean snapshotAborted) {
-                        aborted = aborted == null ? snapshotAborted : aborted || snapshotAborted;
-                    }
                 }
             }
-            return new Sample(connected, capacity, remaining, aborted);
+            return new Sample(connected, capacity, remaining);
         } catch (Throwable t) {
             log.log(Level.FINE, "Failed to read the Debezium connector metrics", t);
             return Sample.EMPTY;

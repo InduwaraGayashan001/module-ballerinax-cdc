@@ -34,8 +34,8 @@ class CdcDeliveryObserverContext extends ObserverContext {
 
     private final Map<String, String> spanTags;
 
-    CdcDeliveryObserverContext(CdcEventObserver observer, CdcEventDetails details) {
-        this.spanTags = CdcTracingUtil.spanTags(observer, details);
+    CdcDeliveryObserverContext(CdcEventObserver observer, CdcEventDetails details, String handlerName) {
+        this.spanTags = CdcTracingUtil.spanTags(observer, details, handlerName);
     }
 
     Map<String, String> getSpanTags() {

@@ -24,7 +24,6 @@ import io.ballerina.runtime.observability.ObserveUtils;
 import io.ballerina.runtime.observability.ObserverContext;
 
 import java.util.Locale;
-import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -54,13 +53,10 @@ public final class CdcEventObserver {
     private final String serverPort;
     private final String consumerGroup;
     private final String topicPrefix;
-    private final long maxBatchSize;
-    private final CdcBackfillTracker backfill = new CdcBackfillTracker();
     private final AtomicLong inflight = new AtomicLong();
 
     private LinkState linkState = LinkState.NEW;
     private boolean streamingConnectionSeen;
-    private volatile boolean snapshotLagReported;
     private volatile boolean bufferedReported;
     private ScheduledExecutorService sampler;
 
@@ -75,8 +71,6 @@ public final class CdcEventObserver {
         String name = properties.getProperty(CdcObservabilityConstants.PROPERTY_ENGINE_NAME);
         this.consumerGroup = name == null || name.isBlank() ? NONE : name.trim();
         this.topicPrefix = properties.getProperty(CdcObservabilityConstants.PROPERTY_TOPIC_PREFIX);
-        this.maxBatchSize = positiveLong(properties.getProperty(CdcObservabilityConstants.PROPERTY_MAX_BATCH_SIZE),
-                CdcObservabilityConstants.DEFAULT_MAX_BATCH_SIZE);
     }
 
     /**
@@ -122,8 +116,6 @@ public final class CdcEventObserver {
             // Registers the gauge at 0, so a listener that never connects reads as down rather than absent
             CdcMetricsUtil.reportLinksActive(context(), 0);
             reportInflight();
-            CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_INFLIGHT,
-                    maxBatchSize, true);
             startSampling();
         } catch (Throwable t) {
             log.log(Level.FINE, "Failed to record the CDC listener start", t);
@@ -136,14 +128,6 @@ public final class CdcEventObserver {
     }
 
     public void closed() {
-        stopped(false, null);
-    }
-
-    public void failed(Throwable error) {
-        stopped(true, error);
-    }
-
-    private void stopped(boolean failed, Throwable error) {
         if (!enabled) {
             return;
         }
@@ -155,18 +139,11 @@ public final class CdcEventObserver {
                 if (linkState == LinkState.CLOSED) {
                     return;
                 }
-                String transition = linkClosed(failed);
-                if (transition != null) {
-                    CdcMetricsUtil.reportLinkTransition(context(), transition, !failed ? NONE
-                            : error == null ? CdcObservabilityConstants.OTHER_ERROR : errorType(error));
-                }
-                reportBackfill(backfill.abort());
+                linkClosed();
                 inflight.set(0);
-                CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_INFLIGHT, 0,
-                        false);
+                CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_INFLIGHT, 0);
                 if (bufferedReported) {
-                    CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_BUFFERED,
-                            0, false);
+                    CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_BUFFERED, 0);
                 }
             }
         } catch (Throwable t) {
@@ -182,23 +159,6 @@ public final class CdcEventObserver {
             CdcMetricsUtil.reportEventStage(eventContext(details), CdcObservabilityConstants.STAGE_RECEIVED,
                     CdcObservabilityConstants.OUTCOME_SUCCESS, NONE, NONE, details.eventType(), details.backfill());
             CdcMetricsUtil.reportBytesTransferred(destinationContext(details.destination()), details.size());
-            if (details.createdMillis() > 0) {
-                CdcMetricsUtil.reportBacklogSeconds(streamContext(), details.backfill(),
-                        lagSeconds(details.createdMillis(), System.currentTimeMillis()));
-                if (details.snapshot() != null) {
-                    snapshotLagReported = true;
-                }
-            }
-            if (snapshotLagReported && endsSnapshot(details.snapshot())) {
-                // The snapshot is over, so nothing is behind in it any more
-                snapshotLagReported = false;
-                CdcMetricsUtil.reportBacklogSeconds(streamContext(), CdcEventDetails.SNAPSHOT_TRUE, 0);
-            }
-            synchronized (this) {
-                if (linkState != LinkState.CLOSED) {
-                    reportBackfill(backfill.onEvent(details));
-                }
-            }
         } catch (Throwable t) {
             log.log(Level.FINE, "Failed to record a received CDC event", t);
         }
@@ -260,7 +220,7 @@ public final class CdcEventObserver {
     private synchronized void reportInflight() {
         if (linkState != LinkState.CLOSED) {
             CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_INFLIGHT,
-                    inflight.get(), false);
+                    inflight.get());
         }
     }
 
@@ -306,12 +266,7 @@ public final class CdcEventObserver {
                 if (queued >= 0) {
                     bufferedReported = true;
                     CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_BUFFERED,
-                            queued, false);
-                    CdcMetricsUtil.reportInProgress(streamContext(), CdcObservabilityConstants.INPROGRESS_BUFFERED,
-                            sample.queueCapacity(), true);
-                }
-                if (Boolean.TRUE.equals(sample.snapshotAborted())) {
-                    reportBackfill(backfill.abort());
+                            queued);
                 }
             }
         } catch (Throwable t) {
@@ -324,74 +279,42 @@ public final class CdcEventObserver {
     }
 
     private void linkUp() {
-        if (!enabled) {
-            return;
-        }
-        String transition = linkTransition(true);
-        if (transition != null) {
+        if (enabled && linkTransition(true)) {
             CdcMetricsUtil.reportLinksActive(context(), 1);
-            CdcMetricsUtil.reportLinkTransition(context(), transition, NONE);
         }
     }
 
     private void linkDown() {
-        String transition = linkTransition(false);
-        if (transition != null) {
+        if (linkTransition(false)) {
             CdcMetricsUtil.reportLinksActive(context(), -1);
-            CdcMetricsUtil.reportLinkTransition(context(), transition, NONE);
         }
     }
 
-    // Returns the transition, or null when nothing changed
-    synchronized String linkTransition(boolean up) {
+    // Returns whether the link state changed
+    synchronized boolean linkTransition(boolean up) {
         if (up) {
             if (linkState == LinkState.NEW || linkState == LinkState.DOWN) {
-                String transition = linkState == LinkState.NEW ? CdcObservabilityConstants.TRANSITION_OPENED
-                        : CdcObservabilityConstants.TRANSITION_RECONNECTED;
                 linkState = LinkState.UP;
-                return transition;
+                return true;
             }
-            return null;
+            return false;
         }
         if (linkState == LinkState.UP) {
             linkState = LinkState.DOWN;
-            return CdcObservabilityConstants.TRANSITION_FAILED;
+            return true;
         }
-        return null;
+        return false;
     }
 
-    // Returns the transition, or null when nothing is to be counted
-    synchronized String linkClosed(boolean failed) {
-        LinkState previous = linkState;
-        if (previous == LinkState.CLOSED) {
-            return null;
+    synchronized void linkClosed() {
+        if (linkState == LinkState.UP) {
+            CdcMetricsUtil.reportLinksActive(context(), -1);
         }
         linkState = LinkState.CLOSED;
-        if (previous == LinkState.UP) {
-            CdcMetricsUtil.reportLinksActive(context(), -1);
-            return failed ? CdcObservabilityConstants.TRANSITION_FAILED : CdcObservabilityConstants.TRANSITION_CLOSED;
-        }
-        if (previous == LinkState.NEW) {
-            // A failure before connecting is a failed connect; a stop before then had no link
-            return failed ? CdcObservabilityConstants.TRANSITION_FAILED : null;
-        }
-        // The link was already counted as failed when it went down
-        return failed ? null : CdcObservabilityConstants.TRANSITION_CLOSED;
     }
 
     synchronized LinkState linkState() {
         return linkState;
-    }
-
-    private void reportBackfill(Map<String, String> changes) {
-        for (Map.Entry<String, String> change : changes.entrySet()) {
-            CdcMetricsUtil.reportBackfillState(module, protocol, serverAddress, serverPort, consumerGroup,
-                    change.getKey(), change.getValue());
-        }
-    }
-
-    CdcBackfillTracker backfillTracker() {
-        return backfill;
     }
 
     private CdcEventObserverContext context() {
@@ -418,7 +341,7 @@ public final class CdcEventObserver {
     }
 
     // The runtime times handler runs itself and reads these tags when the run ends
-    void tagRuntimeContext(ObserverContext context, CdcEventDetails details, String handlerName) {
+    void tagRuntimeContext(ObserverContext context, CdcEventDetails details) {
         if (context == null) {
             return;
         }
@@ -427,7 +350,6 @@ public final class CdcEventObserver {
         context.addTag(CdcObservabilityConstants.TAG_TYPE, CdcObservabilityConstants.TYPE_LISTENER);
         context.addTag(CdcObservabilityConstants.TAG_DESTINATION_TEMPLATE,
                 details == null ? NONE : details.destination());
-        context.addTag(CdcObservabilityConstants.TAG_HANDLER_NAME, handlerName);
         String instanceUrl = CdcMetricsUtil.getInstanceUrl();
         if (instanceUrl != null) {
             context.addTag(CdcObservabilityConstants.TAG_INSTANCE_URL, instanceUrl);
@@ -479,24 +401,6 @@ public final class CdcEventObserver {
             return String.valueOf(Integer.parseInt(port.trim()));
         } catch (NumberFormatException e) {
             return NONE;
-        }
-    }
-
-    static double lagSeconds(long createdMillis, long nowMillis) {
-        return Math.max(0, nowMillis - createdMillis) / 1000.0;
-    }
-
-    // A streaming event, or the last event of the initial snapshot
-    static boolean endsSnapshot(String snapshot) {
-        return snapshot == null || CdcEventDetails.SNAPSHOT_LAST.equals(snapshot);
-    }
-
-    private static long positiveLong(String value, long defaultValue) {
-        try {
-            long parsed = value == null ? defaultValue : Long.parseLong(value.trim());
-            return parsed > 0 ? parsed : defaultValue;
-        } catch (NumberFormatException e) {
-            return defaultValue;
         }
     }
 
