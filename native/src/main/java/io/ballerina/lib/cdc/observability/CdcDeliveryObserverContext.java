@@ -38,10 +38,6 @@ class CdcDeliveryObserverContext extends ObserverContext {
         this.spanTags = CdcTracingUtil.spanTags(observer, details, handlerName);
     }
 
-    Map<String, String> getSpanTags() {
-        return spanTags;
-    }
-
     @Override
     public void setSpan(BSpan span) {
         super.setSpan(span);
